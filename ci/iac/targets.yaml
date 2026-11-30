@@ -7,7 +7,6 @@ targets:
     path: argo-setup/patches
     render: kustomize
     owner: first-party
-
   - name: athena-proxy
     path: common/athena-proxy/manifests
     render: kustomize
