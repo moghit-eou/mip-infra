@@ -1,0 +1,14 @@
+---
+# Scan targets of the IaC pipeline. will be added later.
+# first-party: written in mip-infra, fixed here.
+# third-party: chart from another repo, fixed upstream.
+targets:
+  - name: argo-setup
+    path: argo-setup/patches
+    render: kustomize
+    owner: first-party
+
+  - name: athena-proxy
+    path: common/athena-proxy/manifests
+    render: kustomize
+    owner: first-party
