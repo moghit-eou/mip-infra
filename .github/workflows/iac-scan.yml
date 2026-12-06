@@ -52,6 +52,8 @@ jobs:
     needs: render
     runs-on: ubuntu-latest
     steps:
+      # Each render job uploads its own artifact (rendered-<name>).
+      # merge-multiple puts all of them into one rendered/ folder.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: rendered-*
@@ -60,3 +62,31 @@ jobs:
 
       - name: Checkov on first-party 
         run: pipx run --spec checkov==3.4.6 checkov -d rendered --framework kubernetes --compact --quiet --soft-fail
+
+  kubescape:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      # Same as above: all rendered-<name> artifacts merged into one rendered/ folder.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: rendered-*
+          merge-multiple: true
+          path: rendered
+
+      - name: Install kubescape (pinned + sha256 verified)
+        env:
+          KUBESCAPE_VERSION: v3.0.48
+          KUBESCAPE_SHA256: 51bc7f5fdf5bac256469623ae78721d4c91be077f2260b481a2db9c95a750c03
+        run: |
+          set -euo pipefail
+          binary=kubescape_${KUBESCAPE_VERSION#v}_linux_amd64
+          url=https://github.com/kubescape/kubescape/releases/download/${KUBESCAPE_VERSION}/${binary}
+          curl -sSfLo "$binary" "$url"
+          echo "${KUBESCAPE_SHA256}  ${binary}" | sha256sum -c -
+          sudo install -m 0755 "$binary" /usr/local/bin/kubescape
+          rm -f "$binary"
+
+      # Report only for now. The gate (--severity-threshold) comes in a later commit.
+      - name: Kubescape
+        run: kubescape scan rendered/
