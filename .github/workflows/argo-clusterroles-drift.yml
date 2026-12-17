@@ -1,7 +1,7 @@
 ---
 name: Argo CD upstream ClusterRole drift
 on:
-  pull_request:
+  push:
     branches: [main]
     paths:
       - argo-setup/patches/kustomization.yaml

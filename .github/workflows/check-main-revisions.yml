@@ -1,7 +1,7 @@
 ---
 name: Check Main Branch Revisions
 on:
-  pull_request:
+  push:
     branches:
       - main
     # Optional: You can also specify paths if you only want this to run when specific files change
