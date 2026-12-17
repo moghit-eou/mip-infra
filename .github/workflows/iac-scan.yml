@@ -23,6 +23,46 @@ jobs:
         id: list
         run: echo "targets=$(yq -o json -I0 '.targets' ci/iac/targets.yaml)" >> "$GITHUB_OUTPUT"
 
+  # Lists every Application Argo CD deploys (the folders of the mip-infrastructure
+  # ApplicationSet) and warns about any that is not in ci/iac/targets.yaml.
+  # Report only: it never fails the run.
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check every Argo CD Application is a target
+        run: |
+          set -euo pipefail
+          list=ci/iac/targets.yaml
+          appset=base/mip-infrastructure/mip-infrastructure.yaml
+          echo "| Application | Status |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          for pattern in $(yq '.spec.generators[].matrix.generators[].git.directories[].path' "$appset"); do
+            for dir in $pattern; do  # the glob expands to the real folders
+              [ -d "$dir" ] || continue
+              kubectl kustomize "$dir" | yq -o json -I0 'select(.kind == "Application")' \
+                | jq -c '{name: .metadata.name, paths: [(.spec.sources // [.spec.source])[] | .path // empty]}'
+            done
+          done | while read -r app; do
+            name=$(jq -r '.name' <<< "$app")
+            # Covered if a target has the same name, or the same path as one of its sources.
+            if yq -e ".targets[] | select(.name == \"$name\")" "$list" >/dev/null 2>&1 \
+              || jq -r '.paths[] | rtrimstr("/")' <<< "$app" | while read -r p; do
+                   yq -e ".targets[] | select(.path == \"$p\")" "$list" >/dev/null 2>&1 && echo yes
+                 done | grep -q yes; then
+              status="scanned"
+            elif yq -e ".out-of-scope[] | select(. == \"$name\")" "$list" >/dev/null 2>&1; then
+              status="out of scope"
+            else
+              status="not in targets.yaml"
+              echo "::warning::Application $name is deployed by Argo CD but not in $list"
+            fi
+            echo "| \`$name\` | $status |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
   render:
     needs: list
     runs-on: ubuntu-latest
@@ -60,7 +100,7 @@ jobs:
           merge-multiple: true
           path: rendered
 
-      - name: Checkov on first-party 
+      - name: Checkov on first-party
         run: pipx run --spec checkov==3.4.6 checkov -d rendered --framework kubernetes --compact --quiet --soft-fail
 
   kubescape:
