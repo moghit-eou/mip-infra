@@ -1,0 +1,33 @@
+---
+name: IaC Scan (rendered)
+
+# Renders every target of ci/iac/targets.yaml the way it is deployed, then scans
+# the rendered YAML with Checkov and Kubescape. Logic in .github/actions/:
+# iac-render (render), iac-scan (scan), iac-coverage (coverage).
+# Report only for now.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  iac-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Render
+        uses: ./.github/actions/iac-render
+
+      - name: Scan
+        uses: ./.github/actions/iac-scan
+
+      - name: Coverage
+        uses: ./.github/actions/iac-coverage

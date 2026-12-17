@@ -1,0 +1,53 @@
+---
+name: IaC coverage
+description: >-
+  List every Application Argo CD deploys (the folders of the mip-infrastructure
+  ApplicationSet) and warn about any that is not in the target list.
+  Report only: never fails the step.
+
+inputs:
+  targets:
+    description: Target list
+    default: ci/iac/targets.yaml
+  appset:
+    description: The ApplicationSet that finds the folders
+    default: base/mip-infrastructure/mip-infrastructure.yaml
+
+runs:
+  using: composite
+  steps:
+    - name: Coverage
+      shell: bash
+      env:
+        LIST: ${{ inputs.targets }}
+        APPSET: ${{ inputs.appset }}
+      run: |
+        set -euo pipefail
+        {
+          echo "### Coverage"
+          echo "| Application | Status |"
+          echo "|---|---|"
+        } >> "$GITHUB_STEP_SUMMARY"
+        for pattern in $(yq '.spec.generators[].matrix.generators[].git.directories[].path' "$APPSET"); do
+          for dir in $pattern; do  # the glob expands to the real folders
+            [ -d "$dir" ] || continue
+            kubectl kustomize "$dir" | yq -o json -I0 'select(.kind == "Application")' \
+              | jq -c '{name: .metadata.name, paths: [(.spec.sources // [.spec.source])[] | .path // empty]}'
+          done
+        done | while read -r app; do
+          name=$(jq -r '.name' <<< "$app")
+          # Covered if a target has the same name, or (for targets in mip-infra)
+          # the same path as one of its sources.
+          if yq -e ".targets[] | select(.name == \"$name\")" "$LIST" >/dev/null 2>&1 \
+            || jq -r '.paths[] | rtrimstr("/")' <<< "$app" | while read -r p; do
+                 yq -e ".targets[] | select(.path == \"$p\" and .repo == null)" "$LIST" >/dev/null 2>&1 && echo yes
+               done | grep -q yes; then
+            status="✅ scanned"
+          elif yq -e ".out-of-scope[] | select(. == \"$name\")" "$LIST" >/dev/null 2>&1; then
+            status="⏭️ out of scope"
+          else
+            status="⚠️ not in the target list"
+            echo "::warning::Application $name is deployed by Argo CD but not in $LIST"
+          fi
+          echo "| \`$name\` | $status |" >> "$GITHUB_STEP_SUMMARY"
+        done

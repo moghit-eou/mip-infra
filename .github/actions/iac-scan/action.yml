@@ -1,0 +1,87 @@
+---
+name: IaC scan
+description: >-
+  Scan every rendered file (one per target) with Checkov and Kubescape.
+  One log group per target, one summary table.
+  Report only: findings never fail the step.
+
+inputs:
+  rendered:
+    description: Folder written by iac-render
+    default: rendered
+
+runs:
+  using: composite
+  steps:
+    - name: Install Checkov (pinned)
+      shell: bash
+      run: pipx install checkov==3.4.6
+
+    - name: Install Kubescape (pinned + sha256 verified)
+      shell: bash
+      env:
+        KUBESCAPE_VERSION: v3.0.48
+        KUBESCAPE_SHA256: 51bc7f5fdf5bac256469623ae78721d4c91be077f2260b481a2db9c95a750c03
+      run: |
+        set -euo pipefail
+        binary=kubescape_${KUBESCAPE_VERSION#v}_linux_amd64
+        url=https://github.com/kubescape/kubescape/releases/download/${KUBESCAPE_VERSION}/${binary}
+        curl -sSfLo "$binary" "$url"
+        echo "${KUBESCAPE_SHA256}  ${binary}" | sha256sum -c -
+        sudo install -m 0755 "$binary" /usr/local/bin/kubescape
+        rm -f "$binary"
+        # Download the policies once, so each target scan does not fetch them again.
+        kubescape download artifacts --output "$RUNNER_TEMP/kubescape" --logger error
+
+    - name: Scan
+      shell: bash
+      env:
+        RENDERED: ${{ inputs.rendered }}
+      run: |
+        set -euo pipefail
+        work="$RUNNER_TEMP/iac-scan"
+        mkdir -p "$work"
+        {
+          echo "| Target | Checkov failed checks | Kubescape failed controls |"
+          echo "|---|---|---|"
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        for file in "$RENDERED"/*.yaml; do
+          name=$(basename "$file" .yaml)
+          echo "::group::$name"
+
+          # Checkov: one result line, then one line per failed check
+          if ! checkov -f "$file" --framework kubernetes --quiet --soft-fail -o json \
+              > "$work/$name-checkov.json" 2> "$work/$name-checkov.log"; then
+            cat "$work/$name-checkov.log"
+            exit 1
+          fi
+          jq -r '(if type == "array" then .[0] else . end) as $r | ($r.summary // $r) as $s
+            | "Checkov    \($s.passed) passed, \($s.failed) failed, \($s.skipped) skipped",
+              ($r.results.failed_checks[]? | "    \(.check_id)  \(.resource)  \(.check_name)")' \
+            "$work/$name-checkov.json"
+          checkov_failed=$(jq '(if type == "array" then .[0] else . end) | (.summary // .) | .failed' \
+            "$work/$name-checkov.json")
+
+          # Kubescape: quiet unless it fails, then one line per failed control
+          if ! kubescape scan framework allcontrols "$file" --use-artifacts-from "$RUNNER_TEMP/kubescape" \
+              --format json --output "$work/$name-kubescape.json" --logger error \
+              > /dev/null 2> "$work/$name-kubescape.log"; then
+            cat "$work/$name-kubescape.log"
+            exit 1
+          fi
+          kubescape_failed=$(jq '[.summaryDetails.controls[]
+            | select(.ResourceCounters.failedResources > 0)] | length' "$work/$name-kubescape.json")
+          jq -r '"Kubescape  \([.summaryDetails.controls[] | select(.ResourceCounters.failedResources > 0)] | length)"
+              + " failed controls, score \(.summaryDetails.complianceScore | floor)%",
+            (.summaryDetails.controls | to_entries[]
+              | select(.value.ResourceCounters.failedResources > 0)
+              | (.value.scoreFactor | if . >= 9 then "Critical" elif . >= 7 then "High"
+                 elif . >= 4 then "Medium" else "Low" end) as $sev
+              | "    \(.key)  \(($sev + "        ")[0:8])\(.value.name)"
+                + " (\(.value.ResourceCounters.failedResources))")' \
+            "$work/$name-kubescape.json"
+
+          echo "::endgroup::"
+          echo "| \`$name\` | $checkov_failed | $kubescape_failed |" >> "$GITHUB_STEP_SUMMARY"
+        done

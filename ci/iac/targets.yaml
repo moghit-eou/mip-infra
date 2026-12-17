@@ -1,0 +1,25 @@
+---
+# Scan targets of the IaC pipeline (.github/workflows/iac-scan.yml).
+# Each target is rendered the way it is deployed, then scanned with Checkov and Kubescape.
+#
+# render: kustomize | plain
+#   path: folder or file in mip-infra
+targets:
+  - name: argo-setup
+    path: argo-setup/patches
+    render: kustomize
+
+  - name: athena-proxy
+    path: common/athena-proxy/manifests
+    render: kustomize
+
+  - name: haproxy-public-rbac
+    path: base/mip-infrastructure/rbac/haproxy-public-rbac.yaml
+    render: plain
+
+# Argo CD Applications not scanned on purpose. The coverage step skips them.
+out-of-scope:
+  - netpol-remote-clusters                  # network policies: the team's own tool
+  - federation-z-submariner-network-policy  # network policies: the team's own tool
+  - submariner-broker                       # Submariner is being removed
+  - submariner-operator                     # Submariner is being removed
