@@ -1,0 +1,79 @@
+---
+name: IaC scan
+description: >-
+  Scan the rendered folder with one tool (checkov or kubescape), one log group
+  per owner (first-party, third-party), and add a table to the job summary.
+  Report only: findings never fail the step.
+
+inputs:
+  tool:
+    description: checkov or kubescape
+    required: true
+  rendered:
+    description: Folder written by iac-render
+    default: rendered
+
+runs:
+  using: composite
+  steps:
+    - name: Install Kubescape (pinned + sha256 verified)
+      if: inputs.tool == 'kubescape'
+      shell: bash
+      env:
+        KUBESCAPE_VERSION: v3.0.48
+        KUBESCAPE_SHA256: 51bc7f5fdf5bac256469623ae78721d4c91be077f2260b481a2db9c95a750c03
+      run: |
+        set -euo pipefail
+        binary=kubescape_${KUBESCAPE_VERSION#v}_linux_amd64
+        url=https://github.com/kubescape/kubescape/releases/download/${KUBESCAPE_VERSION}/${binary}
+        curl -sSfLo "$binary" "$url"
+        echo "${KUBESCAPE_SHA256}  ${binary}" | sha256sum -c -
+        sudo install -m 0755 "$binary" /usr/local/bin/kubescape
+        rm -f "$binary"
+
+    - name: Scan
+      shell: bash
+      env:
+        TOOL: ${{ inputs.tool }}
+        RENDERED: ${{ inputs.rendered }}
+        CHECKOV_VERSION: 3.4.6
+      run: |
+        set -euo pipefail
+        {
+          echo "### ${TOOL^}"
+          echo "| Target | Owner | Failed |"
+          echo "|---|---|---|"
+        } >> "$GITHUB_STEP_SUMMARY"
+        for dir in "$RENDERED"/*/; do
+          owner=$(basename "$dir")
+          json="$RUNNER_TEMP/$TOOL-$owner.json"
+          echo "::group::$owner"
+          if [ "$TOOL" = checkov ]; then
+            pipx run --spec "checkov==$CHECKOV_VERSION" checkov -d "$dir" --framework kubernetes \
+              --compact --quiet --soft-fail -o cli -o json --output-file-path "console,$json"
+            # failed checks per file
+            counts=$(jq -r '(if type == "array" then .[0] else . end)
+              | [.results.failed_checks[]?.file_path | split("/") | last] | group_by(.)
+              | map("\(.[0]) \(length)")[]' "$json")
+          else
+            kubescape scan "$dir" --format json --output "$json"
+            kubescape scan "$dir"
+            # failed controls per file
+            # RBAC findings have a combined ID (ServiceAccount -> binding -> role):
+            # use the first "path=<id>" in it that belongs to a scanned file.
+            counts=$(jq -r '(.resources | map(select(.resourceID | test("path="))
+                | {key: (.resourceID | capture("path=(?<h>[0-9]+)").h), value: .source.relativePath})
+                | from_entries) as $file
+              | [.results[]
+                 | {f: ([.resourceID | scan("path=([0-9]+)") | .[0] | $file[.] // empty][0]),
+                    n: ([.controls[] | select(.status.status == "failed")] | length)}
+                 | select(.f != null)]
+              | group_by(.f) | map("\(.[0].f) \(map(.n) | add)")[]' "$json")
+          fi
+          echo "::endgroup::"
+          for f in "$dir"*.yaml; do
+            file=$(basename "$f")
+            n=$(awk -v f="$file" '$1 == f {print $2}' <<< "$counts")
+            echo "| \`${file%.yaml}\` | $owner | ${n:-0} |" >> "$GITHUB_STEP_SUMMARY"
+          done
+        done

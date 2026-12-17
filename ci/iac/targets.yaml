@@ -1,0 +1,38 @@
+---
+# Scan targets of the IaC pipeline (.github/workflows/iac-scan.yml).
+# first-party: written in mip-infra, fixed here.
+# third-party: chart from another repo, fixed upstream (or in our values files).
+targets:
+  - name: argo-setup
+    path: argo-setup/patches
+    render: kustomize
+    owner: first-party
+
+  - name: athena-proxy
+    path: common/athena-proxy/manifests
+    render: kustomize
+    owner: first-party
+
+  - name: haproxy-public-rbac
+    path: base/mip-infrastructure/rbac/haproxy-public-rbac.yaml
+    render: plain
+    owner: first-party
+
+  # Application federation-a-exareme2 (deployments/shared-apps/exareme2/exareme2.yaml)
+  - name: federation-a-exareme2
+    repo: https://github.com/madgik/exaflow
+    commit: e8c15aaf37cc8ade5e2fa4de0bb769f7e2da4dac
+    path: kubernetes
+    namespace: federation-a
+    values:
+      - deployments/shared-apps/exareme2/values.yaml
+      - deployments/local/federations/federation-A/customizations/exareme2-values.yaml
+    render: helm
+    owner: third-party
+
+# Argo CD Applications not scanned on purpose. The coverage step skips them.
+out-of-scope:
+  - netpol-remote-clusters                  # network policies: the team's own tool
+  - federation-z-submariner-network-policy  # network policies: the team's own tool
+  - submariner-broker                       # Submariner is being removed
+  - submariner-operator                     # Submariner is being removed
