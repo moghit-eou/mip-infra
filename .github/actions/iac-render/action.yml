@@ -1,0 +1,42 @@
+---
+name: IaC render
+description: >-
+  Render every target of the list the way it is deployed, into <output>/<name>.yaml.
+  One log group per target. Any render error fails the step.
+
+inputs:
+  targets:
+    description: Target list
+    default: ci/iac/targets.yaml
+  output:
+    description: Folder for the rendered YAML
+    default: rendered
+
+runs:
+  using: composite
+  steps:
+    - name: Render
+      shell: bash
+      env:
+        TARGETS: ${{ inputs.targets }}
+        OUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$OUT"
+        count=$(yq '.targets | length' "$TARGETS")
+        for i in $(seq 0 $((count - 1))); do
+          name=$(yq ".targets[$i].name" "$TARGETS")
+          path=$(yq ".targets[$i].path" "$TARGETS")
+          render=$(yq ".targets[$i].render" "$TARGETS")
+          echo "::group::$name ($render)"
+          echo "$path"
+          case "$render" in
+            kustomize) kubectl kustomize "$path" > "$OUT/$name.yaml" ;;
+            plain)
+              if [ -d "$path" ]; then cat "$path"/*.yaml; else cat "$path"; fi > "$OUT/$name.yaml"
+              ;;
+            *) echo "::error::$name: unknown render '$render'"; exit 1 ;;
+          esac
+          echo "$(grep -c '^kind:' "$OUT/$name.yaml") objects -> $OUT/$name.yaml"
+          echo "::endgroup::"
+        done

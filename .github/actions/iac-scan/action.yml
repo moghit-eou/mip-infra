@@ -1,14 +1,14 @@
 ---
 name: IaC scan
 description: >-
-  For each target of the list: render it, then scan the rendered YAML with
-  Checkov and Kubescape. One log group per target, one summary table.
+  Scan every rendered file (one per target) with Checkov and Kubescape.
+  One log group per target, one summary table.
   Report only: findings never fail the step.
 
 inputs:
-  targets:
-    description: Target list
-    default: ci/iac/targets.yaml
+  rendered:
+    description: Folder written by iac-render
+    default: rendered
 
 runs:
   using: composite
@@ -33,43 +33,31 @@ runs:
         # Download the policies once, so each target scan does not fetch them again.
         kubescape download artifacts --output "$RUNNER_TEMP/kubescape"
 
-    - name: Render and scan
+    - name: Scan
       shell: bash
       env:
-        TARGETS: ${{ inputs.targets }}
+        RENDERED: ${{ inputs.rendered }}
       run: |
         set -euo pipefail
-        work="$RUNNER_TEMP/iac"
+        work="$RUNNER_TEMP/iac-scan"
         mkdir -p "$work"
         {
-          echo "| Target | Render | Checkov failed checks | Kubescape failed controls |"
-          echo "|---|---|---|---|"
+          echo "| Target | Checkov failed checks | Kubescape failed controls |"
+          echo "|---|---|---|"
         } >> "$GITHUB_STEP_SUMMARY"
 
-        count=$(yq '.targets | length' "$TARGETS")
-        for i in $(seq 0 $((count - 1))); do
-          name=$(yq ".targets[$i].name" "$TARGETS")
-          path=$(yq ".targets[$i].path" "$TARGETS")
-          render=$(yq ".targets[$i].render" "$TARGETS")
-          out="$work/$name.yaml"
+        for file in "$RENDERED"/*.yaml; do
+          name=$(basename "$file" .yaml)
           echo "::group::$name"
 
-          echo "--- Render ($render): $path"
-          case "$render" in
-            kustomize) kubectl kustomize "$path" > "$out" ;;
-            plain) if [ -d "$path" ]; then cat "$path"/*.yaml > "$out"; else cat "$path" > "$out"; fi ;;
-            *) echo "::error::$name: unknown render '$render'"; exit 1 ;;
-          esac
-          echo "$(grep -c '^kind:' "$out") objects"
-
           echo "--- Checkov"
-          checkov -f "$out" --framework kubernetes --compact --quiet --soft-fail \
+          checkov -f "$file" --framework kubernetes --compact --quiet --soft-fail \
             -o cli -o json --output-file-path "console,$work/$name-checkov.json"
           checkov_failed=$(jq '(if type == "array" then .[0] else . end) | .summary.failed // .failed // 0' \
             "$work/$name-checkov.json")
 
           echo "--- Kubescape"
-          kubescape scan framework allcontrols "$out" --use-artifacts-from "$RUNNER_TEMP/kubescape" \
+          kubescape scan framework allcontrols "$file" --use-artifacts-from "$RUNNER_TEMP/kubescape" \
             --format json --output "$work/$name-kubescape.json" > /dev/null
           # One line per failed control: ID, severity, name, failed resources
           jq -r '.summaryDetails.controls | to_entries[]
@@ -82,5 +70,5 @@ runs:
             | select(.ResourceCounters.failedResources > 0)] | length' "$work/$name-kubescape.json")
 
           echo "::endgroup::"
-          echo "| \`$name\` | $render | $checkov_failed | $kubescape_failed |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| \`$name\` | $checkov_failed | $kubescape_failed |" >> "$GITHUB_STEP_SUMMARY"
         done
