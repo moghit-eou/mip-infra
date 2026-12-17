@@ -4,7 +4,6 @@ description: >-
   Render every target of the list the way Argo CD does, into
   <output>/<owner>/<name>.yaml. One log group per target.
   Any render error fails the step.
-
 inputs:
   targets:
     description: Target list
@@ -12,7 +11,6 @@ inputs:
   output:
     description: Output folder
     default: rendered
-
 runs:
   using: composite
   steps:
@@ -21,7 +19,7 @@ runs:
       env:
         TARGETS: ${{ inputs.targets }}
         OUT: ${{ inputs.output }}
-      run: |
+      run: |-
         set -euo pipefail
         count=$(yq '.targets | length' "$TARGETS")
         for i in $(seq 0 $((count - 1))); do

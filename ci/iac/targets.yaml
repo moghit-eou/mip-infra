@@ -7,12 +7,10 @@ targets:
     path: argo-setup/patches
     render: kustomize
     owner: first-party
-
   - name: athena-proxy
     path: common/athena-proxy/manifests
     render: kustomize
     owner: first-party
-
   - name: haproxy-public-rbac
     path: base/mip-infrastructure/rbac/haproxy-public-rbac.yaml
     render: plain
@@ -29,10 +27,9 @@ targets:
       - deployments/local/federations/federation-A/customizations/exareme2-values.yaml
     render: helm
     owner: third-party
-
 # Argo CD Applications not scanned on purpose. The coverage step skips them.
 out-of-scope:
-  - netpol-remote-clusters                  # network policies: the team's own tool
+  - netpol-remote-clusters  # network policies: the team's own tool
   - federation-z-submariner-network-policy  # network policies: the team's own tool
-  - submariner-broker                       # Submariner is being removed
-  - submariner-operator                     # Submariner is being removed
+  - submariner-broker  # Submariner is being removed
+  - submariner-operator  # Submariner is being removed

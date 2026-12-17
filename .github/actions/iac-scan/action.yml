@@ -4,7 +4,6 @@ description: >-
   Scan the rendered folder with one tool (checkov or kubescape), one log group
   per owner (first-party, third-party), and add a table to the job summary.
   Report only: findings never fail the step.
-
 inputs:
   tool:
     description: checkov or kubescape
@@ -12,7 +11,6 @@ inputs:
   rendered:
     description: Folder written by iac-render
     default: rendered
-
 runs:
   using: composite
   steps:
@@ -30,14 +28,13 @@ runs:
         echo "${KUBESCAPE_SHA256}  ${binary}" | sha256sum -c -
         sudo install -m 0755 "$binary" /usr/local/bin/kubescape
         rm -f "$binary"
-
     - name: Scan
       shell: bash
       env:
         TOOL: ${{ inputs.tool }}
         RENDERED: ${{ inputs.rendered }}
         CHECKOV_VERSION: 3.4.6
-      run: |
+      run: |-
         set -euo pipefail
         {
           echo "### ${TOOL^}"
