@@ -1,21 +1,23 @@
 ---
 name: IaC scan
 description: >-
-  Scan the rendered folder with one tool (checkov or kubescape), one log group
-  per owner (first-party, third-party), and add a table to the job summary.
+  For each target of the list: render it, then scan the rendered YAML with
+  Checkov and Kubescape. One log group per target, one summary table.
   Report only: findings never fail the step.
+
 inputs:
-  tool:
-    description: checkov or kubescape
-    required: true
-  rendered:
-    description: Folder written by iac-render
-    default: rendered
+  targets:
+    description: Target list
+    default: ci/iac/targets.yaml
+
 runs:
   using: composite
   steps:
+    - name: Install Checkov (pinned)
+      shell: bash
+      run: pipx install checkov==3.4.6
+
     - name: Install Kubescape (pinned + sha256 verified)
-      if: inputs.tool == 'kubescape'
       shell: bash
       env:
         KUBESCAPE_VERSION: v3.0.48
@@ -28,49 +30,57 @@ runs:
         echo "${KUBESCAPE_SHA256}  ${binary}" | sha256sum -c -
         sudo install -m 0755 "$binary" /usr/local/bin/kubescape
         rm -f "$binary"
-    - name: Scan
+        # Download the policies once, so each target scan does not fetch them again.
+        kubescape download artifacts --output "$RUNNER_TEMP/kubescape"
+
+    - name: Render and scan
       shell: bash
       env:
-        TOOL: ${{ inputs.tool }}
-        RENDERED: ${{ inputs.rendered }}
-        CHECKOV_VERSION: 3.4.6
-      run: |-
+        TARGETS: ${{ inputs.targets }}
+      run: |
         set -euo pipefail
+        work="$RUNNER_TEMP/iac"
+        mkdir -p "$work"
         {
-          echo "### ${TOOL^}"
-          echo "| Target | Owner | Failed |"
-          echo "|---|---|---|"
+          echo "| Target | Render | Checkov failed checks | Kubescape failed controls |"
+          echo "|---|---|---|---|"
         } >> "$GITHUB_STEP_SUMMARY"
-        for dir in "$RENDERED"/*/; do
-          owner=$(basename "$dir")
-          json="$RUNNER_TEMP/$TOOL-$owner.json"
-          echo "::group::$owner"
-          if [ "$TOOL" = checkov ]; then
-            pipx run --spec "checkov==$CHECKOV_VERSION" checkov -d "$dir" --framework kubernetes \
-              --compact --quiet --soft-fail -o cli -o json --output-file-path "console,$json"
-            # failed checks per file
-            counts=$(jq -r '(if type == "array" then .[0] else . end)
-              | [.results.failed_checks[]?.file_path | split("/") | last] | group_by(.)
-              | map("\(.[0]) \(length)")[]' "$json")
-          else
-            kubescape scan "$dir" --format json --output "$json"
-            kubescape scan "$dir"
-            # failed controls per file
-            # RBAC findings have a combined ID (ServiceAccount -> binding -> role):
-            # use the first "path=<id>" in it that belongs to a scanned file.
-            counts=$(jq -r '(.resources | map(select(.resourceID | test("path="))
-                | {key: (.resourceID | capture("path=(?<h>[0-9]+)").h), value: .source.relativePath})
-                | from_entries) as $file
-              | [.results[]
-                 | {f: ([.resourceID | scan("path=([0-9]+)") | .[0] | $file[.] // empty][0]),
-                    n: ([.controls[] | select(.status.status == "failed")] | length)}
-                 | select(.f != null)]
-              | group_by(.f) | map("\(.[0].f) \(map(.n) | add)")[]' "$json")
-          fi
+
+        count=$(yq '.targets | length' "$TARGETS")
+        for i in $(seq 0 $((count - 1))); do
+          name=$(yq ".targets[$i].name" "$TARGETS")
+          path=$(yq ".targets[$i].path" "$TARGETS")
+          render=$(yq ".targets[$i].render" "$TARGETS")
+          out="$work/$name.yaml"
+          echo "::group::$name"
+
+          echo "--- Render ($render): $path"
+          case "$render" in
+            kustomize) kubectl kustomize "$path" > "$out" ;;
+            plain) if [ -d "$path" ]; then cat "$path"/*.yaml > "$out"; else cat "$path" > "$out"; fi ;;
+            *) echo "::error::$name: unknown render '$render'"; exit 1 ;;
+          esac
+          echo "$(grep -c '^kind:' "$out") objects"
+
+          echo "--- Checkov"
+          checkov -f "$out" --framework kubernetes --compact --quiet --soft-fail \
+            -o cli -o json --output-file-path "console,$work/$name-checkov.json"
+          checkov_failed=$(jq '(if type == "array" then .[0] else . end) | .summary.failed // .failed // 0' \
+            "$work/$name-checkov.json")
+
+          echo "--- Kubescape"
+          kubescape scan framework allcontrols "$out" --use-artifacts-from "$RUNNER_TEMP/kubescape" \
+            --format json --output "$work/$name-kubescape.json" > /dev/null
+          # One line per failed control: ID, severity, name, failed resources
+          jq -r '.summaryDetails.controls | to_entries[]
+            | select(.value.ResourceCounters.failedResources > 0)
+            | (.value.scoreFactor | if . >= 9 then "Critical" elif . >= 7 then "High"
+               elif . >= 4 then "Medium" else "Low" end) as $sev
+            | "\(.key)  \($sev)  \(.value.name) (\(.value.ResourceCounters.failedResources))"' \
+            "$work/$name-kubescape.json"
+          kubescape_failed=$(jq '[.summaryDetails.controls[]
+            | select(.ResourceCounters.failedResources > 0)] | length' "$work/$name-kubescape.json")
+
           echo "::endgroup::"
-          for f in "$dir"*.yaml; do
-            file=$(basename "$f")
-            n=$(awk -v f="$file" '$1 == f {print $2}' <<< "$counts")
-            echo "| \`${file%.yaml}\` | $owner | ${n:-0} |" >> "$GITHUB_STEP_SUMMARY"
-          done
+          echo "| \`$name\` | $render | $checkov_failed | $kubescape_failed |" >> "$GITHUB_STEP_SUMMARY"
         done

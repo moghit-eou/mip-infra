@@ -4,6 +4,7 @@ description: >-
   List every Application Argo CD deploys (the folders of the mip-infrastructure
   ApplicationSet) and warn about any that is not in the target list.
   Report only: never fails the step.
+
 inputs:
   targets:
     description: Target list
@@ -11,6 +12,7 @@ inputs:
   appset:
     description: The ApplicationSet that finds the folders
     default: base/mip-infrastructure/mip-infrastructure.yaml
+
 runs:
   using: composite
   steps:
@@ -19,7 +21,7 @@ runs:
       env:
         LIST: ${{ inputs.targets }}
         APPSET: ${{ inputs.appset }}
-      run: |-
+      run: |
         set -euo pipefail
         {
           echo "### Coverage"
